@@ -9,11 +9,25 @@ use parquet::basic::Compression;
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::WriterProperties;
 
-/// Write `batch` to `<path>.tmp` (ZSTD, with key-value `meta`), fsync, then rename onto `path`.
+/// Write `batch` to `<path>.tmp` (ZSTD, with key-value `meta`), fsync, rename onto `path`, then
+/// fsync the parent directory. On failure the `.tmp` file is removed.
 pub fn write_atomic(path: &Path, batch: &RecordBatch, meta: &[(String, String)]) -> Result<()> {
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
     let tmp = PathBuf::from(tmp_name);
+    let result = write_and_rename(&tmp, path, batch, meta);
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn write_and_rename(
+    tmp: &Path,
+    path: &Path,
+    batch: &RecordBatch,
+    meta: &[(String, String)],
+) -> Result<()> {
     let kv = meta
         .iter()
         .map(|(k, v)| KeyValue::new(k.clone(), v.clone()))
@@ -22,13 +36,21 @@ pub fn write_atomic(path: &Path, batch: &RecordBatch, meta: &[(String, String)])
         .set_compression(Compression::ZSTD(Default::default()))
         .set_key_value_metadata(Some(kv))
         .build();
-    let file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let file = File::create(tmp).with_context(|| format!("creating {}", tmp.display()))?;
     let mut writer = ArrowWriter::try_new(file, batch.schema(), Some(props))?;
     writer.write(batch)?;
     let file = writer.into_inner()?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&tmp, path).with_context(|| format!("renaming {} to {}", tmp.display(), path.display()))?;
+    fs::rename(tmp, path)
+        .with_context(|| format!("renaming {} to {}", tmp.display(), path.display()))?;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .with_context(|| format!("syncing directory {}", dir.display()))?;
     Ok(())
 }
 
@@ -71,5 +93,36 @@ mod tests {
         assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
         assert!(meta.contains(&("babble.k".to_string(), "v".to_string())));
         assert!(!dir.path().join("t.parquet.tmp").exists());
+    }
+
+    fn one_row(v: u64) -> RecordBatch {
+        let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::UInt64, false)]));
+        RecordBatch::try_new(schema, vec![Arc::new(UInt64Array::from(vec![v]))]).unwrap()
+    }
+
+    #[test]
+    fn second_write_replaces_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.parquet");
+        write_atomic(&path, &one_row(1), &[]).unwrap();
+        write_atomic(&path, &one_row(2), &[]).unwrap();
+        let (batches, _) = read_parquet(&path).unwrap();
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<UInt64Array>()
+            .unwrap();
+        assert_eq!(col.value(0), 2);
+        assert!(!dir.path().join("t.parquet.tmp").exists());
+    }
+
+    #[test]
+    fn failed_write_removes_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        // Renaming a file onto an existing directory fails.
+        let path = dir.path().join("target");
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_atomic(&path, &one_row(1), &[]).is_err());
+        assert!(!dir.path().join("target.tmp").exists());
     }
 }
