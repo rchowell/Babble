@@ -48,6 +48,27 @@ enum Cmd {
         #[arg(long)]
         grids: bool,
     },
+    /// Solve every rack into sharded Parquet files. Rerun the same command to resume.
+    Run {
+        /// Output folder for shard-NNNNN.parquet files.
+        #[arg(long)]
+        out: PathBuf,
+        /// Number of shards (files).
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..))]
+        shards: u32,
+        /// Per-rack search-node budget.
+        #[arg(long)]
+        node_budget: u64,
+        /// Per-rack time budget in ms (0 = none).
+        #[arg(long)]
+        time_budget_ms: u64,
+        /// Dictionary (.db SQLite or text file).
+        #[arg(long, default_value = "data/words.db")]
+        dict: PathBuf,
+        /// Word-frequency ranks (TSV). Required.
+        #[arg(long, default_value = "data/ranks.tsv")]
+        ranks: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -55,6 +76,9 @@ fn main() -> Result<()> {
         Cmd::Racks { out } => racks(&out),
         Cmd::Words { dict, out } => words(&dict, &out),
         Cmd::Solve { rack, dict, ranks, node_budget, grids } => solve(&rack, &dict, &ranks, node_budget, grids),
+        Cmd::Run { out, shards, node_budget, time_budget_ms, dict, ranks } => {
+            run(out, shards, node_budget, time_budget_ms, &dict, &ranks)
+        }
     }
 }
 
@@ -149,5 +173,34 @@ fn solve(
     println!("best_solution: {}", res.best_solution.as_deref().unwrap_or("-"));
     println!("search_nodes: {}", res.search_nodes);
     println!("time: {:.3?}", std::time::Duration::from_micros(res.cand_us + res.search_us));
+    Ok(())
+}
+
+fn run(
+    out: PathBuf,
+    shards: u32,
+    node_budget: u64,
+    time_budget_ms: u64,
+    dict: &std::path::Path,
+    ranks: &std::path::Path,
+) -> Result<()> {
+    if !ranks.exists() {
+        anyhow::bail!("{} not found: generate data/ranks.tsv first (Task 4)", ranks.display());
+    }
+    let mut lex = lexicon::Lexicon::load(dict)?;
+    let r = lexicon::read_ranks(ranks)?;
+    lex.attach_ranks(&r).with_context(|| format!("ranks file {} does not match the dictionary", ranks.display()))?;
+    let budget = solver::Budget {
+        max_nodes: node_budget,
+        max_time: (time_budget_ms > 0).then(|| std::time::Duration::from_millis(time_budget_ms)),
+    };
+    let prov = runner::Provenance::new(&lex, Some(&r), &budget, env!("BABBLE_GIT_SHA"));
+    let (racks, _) = dice::enumerate_racks();
+    let cfg = runner::RunConfig { out, shards, budget, prov };
+    let s = runner::run(&cfg, &lex, &racks)?;
+    println!(
+        "done: {} shards solved, {} already complete, {} capped racks in this session",
+        s.solved_shards, s.skipped_shards, s.capped
+    );
     Ok(())
 }

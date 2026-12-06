@@ -7,7 +7,11 @@ edition.workspace = true
 anyhow = "1.0.105"
 arrow = "60.2.0"
 dice = { version = "0.1.0", path = "../dice" }
+indicatif = "0.18.6"
+lexicon = { version = "0.1.0", path = "../lexicon" }
 parquet = "60.2.0"
+rayon = "1.12.0"
+solver = { version = "0.1.0", path = "../solver" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
