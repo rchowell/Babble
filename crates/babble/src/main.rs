@@ -237,7 +237,13 @@ fn verify(opts: runner::VerifyOptions, dict: &std::path::Path, ranks: &std::path
     let (lex, r) = load_with_ranks(dict, ranks)?;
     let report = runner::verify(&opts, &lex, Some(&r))?;
     let versions: Vec<&str> = report.solver_versions.iter().map(String::as_str).collect();
-    println!("{} files, {} rows, solver versions: {}", report.files, report.rows, versions.join(", "));
+    println!(
+        "{} files, {} rows, {} re-solved, solver versions: {}",
+        report.files,
+        report.rows,
+        report.resolved,
+        versions.join(", ")
+    );
     if report.failures.is_empty() {
         println!("verify: OK");
         return Ok(());
@@ -253,12 +259,12 @@ fn verify(opts: runner::VerifyOptions, dict: &std::path::Path, ranks: &std::path
 }
 
 fn retry(out: &std::path::Path, node_budget: u64, time_budget_ms: u64, dict: &std::path::Path, ranks: &std::path::Path) -> Result<()> {
-    let (lex, _) = load_with_ranks(dict, ranks)?;
+    let (lex, r) = load_with_ranks(dict, ranks)?;
     let budget = solver::Budget {
         max_nodes: node_budget,
         max_time: (time_budget_ms > 0).then(|| std::time::Duration::from_millis(time_budget_ms)),
     };
-    let s = runner::retry(out, &lex, &budget)?;
+    let s = runner::retry(out, &lex, Some(&r), &budget)?;
     println!("retried {} capped racks, {} still capped", s.retried, s.still_capped);
     Ok(())
 }
