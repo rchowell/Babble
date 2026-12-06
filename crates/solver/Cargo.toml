@@ -8,3 +8,7 @@ dice = { path = "../dice" }
 grid = { path = "../grid" }
 lexicon = { path = "../lexicon" }
 rustc-hash = "2.1.4"
+
+[dev-dependencies]
+rand = "0.10.4"
+rand_chacha = "0.10.0"
