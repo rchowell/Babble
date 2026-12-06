@@ -9,4 +9,5 @@ arrow = "60.2.0"
 clap = { version = "4.6.10", features = ["derive"] }
 dice = { version = "0.1.0", path = "../dice" }
 parquet = "60.2.0"
+lexicon = { version = "0.1.0", path = "../lexicon" }
 runner = { version = "0.1.0", path = "../runner" }
