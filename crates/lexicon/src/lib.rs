@@ -2,9 +2,11 @@
 
 mod lexicon;
 mod load;
+mod ranks;
 
 pub use lexicon::{Lexicon, Word, WordId, is_playable};
 pub use load::{dict_hash, normalize, read_words};
+pub use ranks::{N_BUCKETS, RARITY_EDGES, Ranks, bucket, read_ranks};
 
 /// Rank of a word that has no frequency data.
 pub const UNRANKED: u32 = u32::MAX;
