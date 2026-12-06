@@ -1,0 +1,6 @@
+target/
+data/
+out/
+pilot/
+*.tmp
+.superpowers/
