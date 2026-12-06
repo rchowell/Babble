@@ -14,7 +14,7 @@ use indicatif::{ProgressBar, ProgressState, ProgressStyle};
 /// Shared by worker threads (`Sync`).
 pub struct Progress {
     label: String,
-    total: u64,
+    total: AtomicU64,
     done: AtomicU64,
     capped: Arc<AtomicU64>,
     start: Instant,
@@ -72,7 +72,7 @@ impl Progress {
     fn with_sink(label: &str, total: u64, capped: Arc<AtomicU64>, sink: Sink) -> Progress {
         Progress {
             label: label.to_string(),
-            total,
+            total: AtomicU64::new(total),
             done: AtomicU64::new(0),
             capped,
             start: Instant::now(),
@@ -99,6 +99,14 @@ impl Progress {
                     self.write_line(None);
                 }
             }
+        }
+    }
+
+    /// Change the total, e.g. when a time-boxed run learns how many racks it will get through.
+    pub fn set_total(&self, total: u64) {
+        self.total.store(total, Relaxed);
+        if let Sink::Bar(bar) = &self.sink {
+            bar.set_length(total);
         }
     }
 
@@ -138,15 +146,15 @@ impl Progress {
     }
 
     fn status(&self) -> String {
-        let done = self.done.load(Relaxed);
+        let (done, total) = (self.done.load(Relaxed), self.total.load(Relaxed));
         let elapsed = self.start.elapsed();
-        let (rate, eta) = rate_eta(done, self.total, elapsed);
-        let pct = if self.total == 0 { 100.0 } else { 100.0 * done as f64 / self.total as f64 };
+        let (rate, eta) = rate_eta(done, total, elapsed);
+        let pct = if total == 0 { 100.0 } else { 100.0 * done as f64 / total as f64 };
         let mut s = format!(
             "{}: {}/{} racks ({pct:.1}%) | {rate:.1} racks/s | elapsed {} | ETA {eta} | capped {}",
             self.label,
             sep(done),
-            sep(self.total),
+            sep(total),
             hms(elapsed.as_secs()),
             sep(self.capped.load(Relaxed)),
         );
@@ -204,6 +212,39 @@ pub fn hms(secs: u64) -> String {
     format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
+/// A duration in two units, rounded: `0m 07s`, `5m 00s`, `6h 05m`, `4d 10h`. `?` if not finite.
+pub fn span(secs: f64) -> String {
+    if !secs.is_finite() || secs < 0.0 {
+        return "?".to_string();
+    }
+    let s = secs.round() as u64;
+    if s < 3600 {
+        return format!("{}m {:02}s", s / 60, s % 60);
+    }
+    let m = (s + 30) / 60;
+    if m < 24 * 60 {
+        return format!("{}h {:02}m", m / 60, m % 60);
+    }
+    let h = (m + 30) / 60;
+    format!("{}d {:02}h", h / 24, h % 24)
+}
+
+/// Bytes in decimal units with one decimal: `950 B`, `3.2 KB`, `1.9 MB`, `252.8 MB`, `1.9 GB`.
+pub fn bytes(n: f64) -> String {
+    if !n.is_finite() || n < 0.0 {
+        return "?".to_string();
+    }
+    if n < 1e3 {
+        return format!("{n:.0} B");
+    }
+    let (unit, scale) = [("KB", 1e3), ("MB", 1e6), ("GB", 1e9), ("TB", 1e12)]
+        .into_iter()
+        .rev()
+        .find(|&(_, s)| n >= s)
+        .expect("n >= 1e3");
+    format!("{:.1} {unit}", n / scale)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -239,5 +280,9 @@ mod tests {
     fn number_formats() {
         assert_eq!((sep(0), sep(999), sep(1_000), sep(15_800_439)), ("0".into(), "999".into(), "1,000".into(), "15,800,439".into()));
         assert_eq!((hms(7), hms(3_725), hms(90_000)), ("0:00:07".into(), "1:02:05".into(), "25:00:00".into()));
+        let spans: Vec<String> = [7.4, 300.0, 3599.6, 21_900.0, 21_929.0, 86_369.0, 383_000.0, f64::NAN].map(span).into();
+        assert_eq!(spans, ["0m 07s", "5m 00s", "1h 00m", "6h 05m", "6h 05m", "23h 59m", "4d 10h", "?"]);
+        let sizes: Vec<String> = [950.0, 3_210.0, 252_807_024.0, 1.94e9, 2.5e12].map(bytes).into();
+        assert_eq!(sizes, ["950 B", "3.2 KB", "252.8 MB", "1.9 GB", "2.5 TB"]);
     }
 }

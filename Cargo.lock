@@ -1233,6 +1233,7 @@ dependencies = [
  "grid",
  "indicatif",
  "lexicon",
+ "libc",
  "parquet",
  "rand",
  "rand_chacha",

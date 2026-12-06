@@ -127,15 +127,21 @@ pub struct RunSummary {
     pub capped: u64,
 }
 
-/// Solve every shard that isn't `Complete`, in order, writing each atomically.
-pub fn run(cfg: &RunConfig, lex: &Lexicon, racks: &[RackEntry]) -> Result<RunSummary> {
+/// Every check `run` makes before it solves anything, then the state of every shard.
+/// `dry_run` calls this too, so it refuses exactly what `run` refuses.
+pub(crate) fn checked_states(cfg: &RunConfig, racks: &[RackEntry]) -> Result<Vec<ShardState>> {
     ensure!(racks.windows(2).all(|w| w[0].id < w[1].id), "racks must be sorted by id, without duplicates");
     ensure!(
         (cfg.prov.node_budget, cfg.prov.time_budget_ms)
             == (cfg.budget.max_nodes, cfg.budget.max_time.map_or(0, |d| d.as_millis() as u64)),
         "the provenance budget doesn't match the run budget"
     );
-    let states = shard_states(cfg, racks)?;
+    shard_states(cfg, racks)
+}
+
+/// Solve every shard that isn't `Complete`, in order, writing each atomically.
+pub fn run(cfg: &RunConfig, lex: &Lexicon, racks: &[RackEntry]) -> Result<RunSummary> {
+    let states = checked_states(cfg, racks)?;
     let ranges = shard_ranges(racks.len(), cfg.shards);
     let is_done = |s: &&ShardState| **s == ShardState::Complete;
     let done_shards = states.iter().filter(is_done).count();

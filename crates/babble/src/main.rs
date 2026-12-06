@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use arrow::array::{StringArray, UInt8Array, UInt32Array, UInt64Array};
@@ -49,6 +50,7 @@ enum Cmd {
         grids: bool,
     },
     /// Solve every rack into sharded Parquet files. Rerun the same command to resume.
+    /// With --dry-run, only estimate how long that would take.
     Run {
         /// Output folder for shard-NNNNN.parquet files.
         #[arg(long)]
@@ -61,6 +63,41 @@ enum Cmd {
         node_budget: u64,
         /// Per-rack time budget in ms (0 = none).
         #[arg(long)]
+        time_budget_ms: u64,
+        /// Dictionary (.db SQLite or text file).
+        #[arg(long, default_value = "data/words.db")]
+        dict: PathBuf,
+        /// Word-frequency ranks (TSV). Required.
+        #[arg(long, default_value = "data/ranks.tsv")]
+        ranks: PathBuf,
+        /// Don't run: solve a stratified sample of the racks still left for --minutes, print an
+        /// estimate of the total time with a 95% range, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// How long the dry run samples, in minutes.
+        #[arg(long, default_value_t = 5, requires = "dry_run", value_parser = clap::value_parser!(u64).range(1..))]
+        minutes: u64,
+        /// Seed for the dry run's sample.
+        #[arg(long, default_value_t = 1, requires = "dry_run")]
+        seed: u64,
+    },
+    /// Solve a stratified sample of racks to completion, and report timings and an estimate.
+    /// Writes shard-00000.parquet, strata.parquet and report.txt to --out.
+    Pilot {
+        /// Racks to sample, spread evenly over 20 strata (vowel count x weight decile).
+        #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..))]
+        sample: u64,
+        /// Seed for the sample.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Output folder.
+        #[arg(long, default_value = "pilot")]
+        out: PathBuf,
+        /// Per-rack search-node budget.
+        #[arg(long, default_value_t = 100_000_000)]
+        node_budget: u64,
+        /// Per-rack time budget in ms (0 = none).
+        #[arg(long, default_value_t = 60_000)]
         time_budget_ms: u64,
         /// Dictionary (.db SQLite or text file).
         #[arg(long, default_value = "data/words.db")]
@@ -118,13 +155,18 @@ fn main() -> Result<()> {
         Cmd::Racks { out } => racks(&out),
         Cmd::Words { dict, out } => words(&dict, &out),
         Cmd::Solve { rack, dict, ranks, node_budget, grids } => solve(&rack, &dict, &ranks, node_budget, grids),
-        Cmd::Run { out, shards, node_budget, time_budget_ms, dict, ranks } => {
-            run(out, shards, node_budget, time_budget_ms, &dict, &ranks)
+        Cmd::Run { out, shards, node_budget, time_budget_ms, dict, ranks, dry_run, minutes, seed } => {
+            let dry_run = dry_run.then(|| (Duration::from_secs(minutes.saturating_mul(60)), seed));
+            run(out, shards, budget(node_budget, time_budget_ms), &dict, &ranks, dry_run)
+        }
+        Cmd::Pilot { sample, seed, out, node_budget, time_budget_ms, dict, ranks } => {
+            let budget = budget(node_budget, time_budget_ms);
+            pilot(runner::PilotOptions { n: sample as usize, seed, budget, out }, &dict, &ranks)
         }
         Cmd::Verify { out, partial, sample, seed, resolve, dict, ranks } => {
             verify(runner::VerifyOptions { out, partial, sample, seed, resolve }, &dict, &ranks)
         }
-        Cmd::Retry { out, node_budget, time_budget_ms, dict, ranks } => retry(&out, node_budget, time_budget_ms, &dict, &ranks),
+        Cmd::Retry { out, node_budget, time_budget_ms, dict, ranks } => retry(&out, budget(node_budget, time_budget_ms), &dict, &ranks),
     }
 }
 
@@ -222,6 +264,11 @@ fn solve(
     Ok(())
 }
 
+/// `--node-budget` and `--time-budget-ms` (0 = no time budget).
+fn budget(node_budget: u64, time_budget_ms: u64) -> solver::Budget {
+    solver::Budget { max_nodes: node_budget, max_time: (time_budget_ms > 0).then(|| Duration::from_millis(time_budget_ms)) }
+}
+
 /// The dictionary with the run's ranks attached, plus the ranks (for their hash).
 fn load_with_ranks(dict: &std::path::Path, ranks: &std::path::Path) -> Result<(lexicon::Lexicon, lexicon::Ranks)> {
     if !ranks.exists() {
@@ -258,42 +305,47 @@ fn verify(opts: runner::VerifyOptions, dict: &std::path::Path, ranks: &std::path
     std::process::exit(1);
 }
 
-fn retry(out: &std::path::Path, node_budget: u64, time_budget_ms: u64, dict: &std::path::Path, ranks: &std::path::Path) -> Result<()> {
+fn retry(out: &std::path::Path, budget: solver::Budget, dict: &std::path::Path, ranks: &std::path::Path) -> Result<()> {
     let (lex, r) = load_with_ranks(dict, ranks)?;
-    let budget = solver::Budget {
-        max_nodes: node_budget,
-        max_time: (time_budget_ms > 0).then(|| std::time::Duration::from_millis(time_budget_ms)),
-    };
     let s = runner::retry(out, &lex, Some(&r), &budget)?;
     println!("retried {} capped racks, {} still capped", s.retried, s.still_capped);
     Ok(())
 }
 
+/// `babble run`, or with `dry_run` = (time box, seed) only its estimate.
 fn run(
     out: PathBuf,
     shards: u32,
-    node_budget: u64,
-    time_budget_ms: u64,
+    budget: solver::Budget,
     dict: &std::path::Path,
     ranks: &std::path::Path,
+    dry_run: Option<(Duration, u64)>,
 ) -> Result<()> {
-    if !ranks.exists() {
-        anyhow::bail!("{} not found: generate data/ranks.tsv first (Task 4)", ranks.display());
-    }
-    let mut lex = lexicon::Lexicon::load(dict)?;
-    let r = lexicon::read_ranks(ranks)?;
-    lex.attach_ranks(&r).with_context(|| format!("ranks file {} does not match the dictionary", ranks.display()))?;
-    let budget = solver::Budget {
-        max_nodes: node_budget,
-        max_time: (time_budget_ms > 0).then(|| std::time::Duration::from_millis(time_budget_ms)),
-    };
+    let (lex, r) = load_with_ranks(dict, ranks)?;
     let prov = runner::Provenance::new(&lex, Some(&r), &budget, env!("BABBLE_GIT_SHA"));
     let (racks, _) = dice::enumerate_racks();
     let cfg = runner::RunConfig { out, shards, budget, prov };
+    if let Some((time, seed)) = dry_run {
+        let e = runner::dry_run(&cfg, &lex, &racks, time, seed)?;
+        if e.racks_remaining > 0 {
+            println!("{e}");
+        }
+        return Ok(());
+    }
     let s = runner::run(&cfg, &lex, &racks)?;
     println!(
         "done: {} shards solved, {} already complete, {} capped racks in this session",
         s.solved_shards, s.skipped_shards, s.capped
     );
+    Ok(())
+}
+
+fn pilot(o: runner::PilotOptions, dict: &std::path::Path, ranks: &std::path::Path) -> Result<()> {
+    let (lex, r) = load_with_ranks(dict, ranks)?;
+    let prov = runner::Provenance::new(&lex, Some(&r), &o.budget, env!("BABBLE_GIT_SHA"));
+    let (racks, _) = dice::enumerate_racks();
+    let report = runner::pilot(&o, &lex, &racks, &prov)?;
+    print!("{report}");
+    eprintln!("wrote shard-00000.parquet, strata.parquet and report.txt to {}", o.out.display());
     Ok(())
 }

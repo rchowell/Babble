@@ -145,6 +145,16 @@ impl SummaryRow {
             solve_us: r.cand_us + r.search_us,
         }
     }
+
+    /// The row's size before encoding: the fixed-width columns (a bool is a byte), the string
+    /// lengths and the histogram.
+    pub fn raw_bytes(&self) -> u64 {
+        // rack_id, weight, vowels, solvable, n_solutions, capped, min/max_words, longest_word_min,
+        // best_rarity, search_nodes, solve_us.
+        const FIXED: usize = 8 + 4 + 1 + 1 + 8 + 1 + 1 + 1 + 1 + 4 + 8 + 8;
+        let strings = self.rack.len() + self.best_solution.as_ref().map_or(0, String::len) + self.best_grid.as_ref().map_or(0, String::len);
+        (FIXED + 8 * N_BUCKETS + strings) as u64
+    }
 }
 
 fn hist_item() -> Field {
@@ -305,6 +315,8 @@ mod tests {
         let rows: Vec<SummaryRow> = [solved, unranked, unsolvable].iter().map(|r| SummaryRow::new(&e, r)).collect();
         assert_eq!((rows[0].vowels, rows[0].solve_us, rows[0].best_rarity, rows[1].best_rarity), (3, 7, Some(60_000), None));
         assert_eq!((rows[2].solvable, rows[2].capped, rows[2].best_rarity, &rows[2].best_solution), (false, true, None, &None));
+        // 46 fixed + 88 hist + 12 rack (+ "DOG LUTZ ROOMFUL" and "ROOMFUL" when solved).
+        assert_eq!((rows[0].raw_bytes(), rows[2].raw_bytes()), (146 + 16 + 7, 146));
 
         let batch = to_batch(&rows);
         let cols: Vec<String> =

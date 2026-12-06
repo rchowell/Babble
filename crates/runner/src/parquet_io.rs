@@ -22,22 +22,33 @@ pub fn write_atomic(path: &Path, batch: &RecordBatch, meta: &[(String, String)])
     result
 }
 
+/// The writer settings of every Parquet file babble writes: ZSTD, plus key-value `meta`.
+fn writer_props(meta: &[(String, String)]) -> WriterProperties {
+    let kv = meta
+        .iter()
+        .map(|(k, v)| KeyValue::new(k.clone(), v.clone()))
+        .collect();
+    WriterProperties::builder()
+        .set_compression(Compression::ZSTD(Default::default()))
+        .set_key_value_metadata(Some(kv))
+        .build()
+}
+
+/// `batch` encoded in memory exactly as `write_atomic` would write it.
+pub fn encode(batch: &RecordBatch, meta: &[(String, String)]) -> Result<Vec<u8>> {
+    let mut writer = ArrowWriter::try_new(Vec::new(), batch.schema(), Some(writer_props(meta)))?;
+    writer.write(batch)?;
+    Ok(writer.into_inner()?)
+}
+
 fn write_and_rename(
     tmp: &Path,
     path: &Path,
     batch: &RecordBatch,
     meta: &[(String, String)],
 ) -> Result<()> {
-    let kv = meta
-        .iter()
-        .map(|(k, v)| KeyValue::new(k.clone(), v.clone()))
-        .collect();
-    let props = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(Default::default()))
-        .set_key_value_metadata(Some(kv))
-        .build();
     let file = File::create(tmp).with_context(|| format!("creating {}", tmp.display()))?;
-    let mut writer = ArrowWriter::try_new(file, batch.schema(), Some(props))?;
+    let mut writer = ArrowWriter::try_new(file, batch.schema(), Some(writer_props(meta)))?;
     writer.write(batch)?;
     let file = writer.into_inner()?;
     file.sync_all()?;
@@ -114,6 +125,17 @@ mod tests {
             .unwrap();
         assert_eq!(col.value(0), 2);
         assert!(!dir.path().join("t.parquet.tmp").exists());
+    }
+
+    #[test]
+    fn encode_matches_the_written_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.parquet");
+        let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::UInt64, false)]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(UInt64Array::from_iter_values(0..1000))]).unwrap();
+        let meta = [("babble.k".to_string(), "v".to_string())];
+        write_atomic(&path, &batch, &meta).unwrap();
+        assert_eq!(encode(&batch, &meta).unwrap(), fs::read(&path).unwrap());
     }
 
     #[test]
