@@ -1,4 +1,4 @@
-//! The exhaustive word-placement search (strategy A, BABBLE.md §7.3).
+//! The exhaustive word-placement search (strategy A, ABOUT.md §7.3).
 //!
 //! Every state is a connected grid that contains the origin. A move lays one
 //! candidate word through an existing tile as a whole maximal run. Runs it

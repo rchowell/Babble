@@ -9,7 +9,7 @@ pub const ALPHABET: &[u8; 25] = b"ABCDEFGHIJKLMNOPRSTUVWXYZ";
 pub type Letter = u8;
 pub type Counts = [u8; 25];
 
-/// The twelve dice (BABBLE.md section 3), die 1 first.
+/// The twelve dice (ABOUT.md section 3), die 1 first.
 pub const DICE: [&[u8; 6]; 12] = [
     b"MMLLBY", b"VFGKPP", b"HHNNRR", b"DFRLLW", b"RRDLGG", b"XKBSZN",
     b"WHHTTP", b"CCBTJD", b"CCMTTS", b"OIINNY", b"AEIOUU", b"AAEEOO",

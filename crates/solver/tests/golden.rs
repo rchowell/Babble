@@ -14,7 +14,7 @@ const CASES: &[(&str, &str, &[&str], &[&str])] = &[
     ("3x3 cycle", "ABCDEFGHI", &["ABC", "DEF", "GHI", "ADG", "BEH", "CFI"], &["ABC ADG BEH CFI DEF GHI"]),
     ("3x4 block", "ABCDEFGHIJKL", &["ABCD", "EFGH", "IJKL", "AEI", "BFJ", "CGK", "DHL"], &["ABCD AEI BFJ CGK DHL EFGH IJKL"]),
     ("spec example", "DFGLLMOORTUZ", &["DOG", "GOD", "LUTZ", "ROOMFUL"], &["DOG LUTZ ROOMFUL", "GOD LUTZ ROOMFUL"]),
-    ("staircase (BABBLE.md §7.3)", "DFGLLMOORTUZ", &["DOG", "DOL", "FOR", "FUTZ", "LOR", "MUG"], &["DOG DOL FOR FUTZ LOR MUG"]),
+    ("staircase (ABOUT.md §7.3)", "DFGLLMOORTUZ", &["DOG", "DOL", "FOR", "FUTZ", "LOR", "MUG"], &["DOG DOL FOR FUTZ LOR MUG"]),
 ];
 
 /// Run every golden case through `solve` (which returns keys in ascending order).

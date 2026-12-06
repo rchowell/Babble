@@ -1,6 +1,6 @@
 # Babble
 
-Babble solves every Q-Less roll exactly. It covers all 15,800,439 distinct racks against NWL2023 and writes one row of features per rack to Parquet, for rating roll difficulty. The full spec is in [BABBLE.md](BABBLE.md).
+Babble solves every Q-Less roll exactly. It covers all 15,800,439 distinct racks against NWL2023 and writes one row of features per rack to Parquet, for rating roll difficulty. The full spec is in [ABOUT.md](ABOUT.md).
 
 ## Setup
 
