@@ -200,20 +200,9 @@ fn shard_line(i: u32, rows: &[SummaryRow], capped: u64, took: Duration) -> Strin
 
 #[cfg(test)]
 mod tests {
-    use dice::RackId;
-
     use super::*;
     use crate::schema::read_shard;
-
-    fn fixture() -> (Lexicon, Vec<RackEntry>) {
-        let lex = Lexicon::from_words(&["DOG", "GOD", "LUTZ", "ROOMFUL"]);
-        let mut racks: Vec<RackEntry> = [("AABBBCDDFHHI", 32), ("DFGLLMOORTUZ", 160), ("ORRTTUVWWYYZ", 32)]
-            .iter()
-            .map(|&(s, weight)| RackEntry { id: RackId::parse(s).unwrap(), weight })
-            .collect();
-        racks.sort_by_key(|e| e.id);
-        (lex, racks)
-    }
+    use crate::test_fixture::fixture;
 
     fn config(out: &Path, lex: &Lexicon) -> RunConfig {
         let budget = Budget::UNLIMITED;

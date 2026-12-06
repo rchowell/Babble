@@ -69,6 +69,48 @@ enum Cmd {
         #[arg(long, default_value = "data/ranks.tsv")]
         ranks: PathBuf,
     },
+    /// Check a finished (or partial) run's shard files. Exits 1 on any failure.
+    Verify {
+        /// Folder of shard-NNNNN.parquet files.
+        #[arg(long)]
+        out: PathBuf,
+        /// Skip the checks that need a complete run (every rack present, nothing capped).
+        #[arg(long)]
+        partial: bool,
+        /// Rows whose best grid is re-validated.
+        #[arg(long, default_value_t = 1000)]
+        sample: usize,
+        /// Seed for choosing sample rows.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Uncapped rows to re-solve and compare.
+        #[arg(long, default_value_t = 20)]
+        resolve: usize,
+        /// Dictionary (.db SQLite or text file).
+        #[arg(long, default_value = "data/words.db")]
+        dict: PathBuf,
+        /// Word-frequency ranks (TSV). Required.
+        #[arg(long, default_value = "data/ranks.tsv")]
+        ranks: PathBuf,
+    },
+    /// Re-solve capped racks with a bigger budget and rewrite their shards.
+    Retry {
+        /// Folder of shard-NNNNN.parquet files.
+        #[arg(long)]
+        out: PathBuf,
+        /// Per-rack search-node budget.
+        #[arg(long)]
+        node_budget: u64,
+        /// Per-rack time budget in ms (0 = none).
+        #[arg(long, default_value_t = 0)]
+        time_budget_ms: u64,
+        /// Dictionary (.db SQLite or text file).
+        #[arg(long, default_value = "data/words.db")]
+        dict: PathBuf,
+        /// Word-frequency ranks (TSV). Required.
+        #[arg(long, default_value = "data/ranks.tsv")]
+        ranks: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -79,6 +121,10 @@ fn main() -> Result<()> {
         Cmd::Run { out, shards, node_budget, time_budget_ms, dict, ranks } => {
             run(out, shards, node_budget, time_budget_ms, &dict, &ranks)
         }
+        Cmd::Verify { out, partial, sample, seed, resolve, dict, ranks } => {
+            verify(runner::VerifyOptions { out, partial, sample, seed, resolve }, &dict, &ranks)
+        }
+        Cmd::Retry { out, node_budget, time_budget_ms, dict, ranks } => retry(&out, node_budget, time_budget_ms, &dict, &ranks),
     }
 }
 
@@ -173,6 +219,47 @@ fn solve(
     println!("best_solution: {}", res.best_solution.as_deref().unwrap_or("-"));
     println!("search_nodes: {}", res.search_nodes);
     println!("time: {:.3?}", std::time::Duration::from_micros(res.cand_us + res.search_us));
+    Ok(())
+}
+
+/// The dictionary with the run's ranks attached, plus the ranks (for their hash).
+fn load_with_ranks(dict: &std::path::Path, ranks: &std::path::Path) -> Result<(lexicon::Lexicon, lexicon::Ranks)> {
+    if !ranks.exists() {
+        anyhow::bail!("{} not found: generate data/ranks.tsv first (Task 4)", ranks.display());
+    }
+    let mut lex = lexicon::Lexicon::load(dict)?;
+    let r = lexicon::read_ranks(ranks)?;
+    lex.attach_ranks(&r).with_context(|| format!("ranks file {} does not match the dictionary", ranks.display()))?;
+    Ok((lex, r))
+}
+
+fn verify(opts: runner::VerifyOptions, dict: &std::path::Path, ranks: &std::path::Path) -> Result<()> {
+    let (lex, r) = load_with_ranks(dict, ranks)?;
+    let report = runner::verify(&opts, &lex, Some(&r))?;
+    let versions: Vec<&str> = report.solver_versions.iter().map(String::as_str).collect();
+    println!("{} files, {} rows, solver versions: {}", report.files, report.rows, versions.join(", "));
+    if report.failures.is_empty() {
+        println!("verify: OK");
+        return Ok(());
+    }
+    for f in &report.failures {
+        eprintln!("FAIL {f}");
+    }
+    if report.omitted_failures > 0 {
+        eprintln!("... and {} more failures", report.omitted_failures);
+    }
+    eprintln!("verify: {} failures", report.failures.len() as u64 + report.omitted_failures);
+    std::process::exit(1);
+}
+
+fn retry(out: &std::path::Path, node_budget: u64, time_budget_ms: u64, dict: &std::path::Path, ranks: &std::path::Path) -> Result<()> {
+    let (lex, _) = load_with_ranks(dict, ranks)?;
+    let budget = solver::Budget {
+        max_nodes: node_budget,
+        max_time: (time_budget_ms > 0).then(|| std::time::Duration::from_millis(time_budget_ms)),
+    };
+    let s = runner::retry(out, &lex, &budget)?;
+    println!("retried {} capped racks, {} still capped", s.retried, s.still_capped);
     Ok(())
 }
 
