@@ -5,4 +5,6 @@ edition.workspace = true
 
 [dependencies]
 dice = { path = "../dice" }
+grid = { path = "../grid" }
 lexicon = { path = "../lexicon" }
+rustc-hash = "2.1.4"

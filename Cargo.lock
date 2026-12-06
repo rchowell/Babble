@@ -1251,7 +1251,9 @@ name = "solver"
 version = "0.1.0"
 dependencies = [
  "dice",
+ "grid",
  "lexicon",
+ "rustc-hash",
 ]
 
 [[package]]
