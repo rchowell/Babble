@@ -360,6 +360,7 @@ dependencies = [
  "lexicon",
  "parquet",
  "runner",
+ "solver",
 ]
 
 [[package]]

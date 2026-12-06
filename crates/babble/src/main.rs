@@ -31,12 +31,30 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Solve one rack and list its solutions.
+    Solve {
+        /// The rack, 1-12 letters (no Q), any case.
+        rack: String,
+        /// Dictionary (.db SQLite or text file).
+        #[arg(long, default_value = "data/words.db")]
+        dict: PathBuf,
+        /// Word-frequency ranks (TSV). Missing file: warn and solve unranked.
+        #[arg(long, default_value = "data/ranks.tsv")]
+        ranks: PathBuf,
+        /// Stop after this many search nodes (default: unlimited).
+        #[arg(long)]
+        node_budget: Option<u64>,
+        /// Print each solution's grid under its words.
+        #[arg(long)]
+        grids: bool,
+    },
 }
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Racks { out } => racks(&out),
         Cmd::Words { dict, out } => words(&dict, &out),
+        Cmd::Solve { rack, dict, ranks, node_budget, grids } => solve(&rack, &dict, &ranks, node_budget, grids),
     }
 }
 
@@ -80,5 +98,56 @@ fn words(dict: &std::path::Path, out: &std::path::Path) -> Result<()> {
     }
     std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
     println!("wrote {} playable words to {} (dict hash {})", lex.words.len(), out.display(), lex.dict_hash);
+    Ok(())
+}
+
+fn solve(
+    rack: &str,
+    dict: &std::path::Path,
+    ranks: &std::path::Path,
+    node_budget: Option<u64>,
+    grids: bool,
+) -> Result<()> {
+    let n = rack.chars().count();
+    if n == 0 || n > 12 {
+        eprintln!("error: a rack has 1\u{2013}12 tiles, got {n}");
+        std::process::exit(2);
+    }
+    let counts = match dice::counts_from_str(rack) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(2);
+        }
+    };
+    let mut lex = lexicon::Lexicon::load(dict)?;
+    if ranks.exists() {
+        let r = lexicon::read_ranks(ranks)?;
+        lex.attach_ranks(&r).with_context(|| format!("ranks file {} does not match the dictionary", ranks.display()))?;
+    } else {
+        eprintln!("warning: {} not found; solving without ranks", ranks.display());
+    }
+    let mut budget = solver::Budget::UNLIMITED;
+    if let Some(n) = node_budget {
+        budget.max_nodes = n;
+    }
+    let listing = solver::list_solutions(&lex, &counts, &budget);
+    for (key, grid) in &listing.solutions {
+        println!("{}", solver::key_text(&lex, key));
+        if grids {
+            println!("{grid}");
+        }
+    }
+    let res = solver::solve_rack(&lex, &counts, &budget);
+    println!("n_solutions: {}", res.n_solutions);
+    println!("capped: {}", res.capped);
+    if res.best_rarity == lexicon::UNRANKED {
+        println!("best_rarity: unranked");
+    } else {
+        println!("best_rarity: {}", res.best_rarity);
+    }
+    println!("best_solution: {}", res.best_solution.as_deref().unwrap_or("-"));
+    println!("search_nodes: {}", res.search_nodes);
+    println!("time: {:.3?}", std::time::Duration::from_micros(res.cand_us + res.search_us));
     Ok(())
 }

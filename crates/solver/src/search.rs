@@ -18,10 +18,8 @@ pub(crate) struct Outcome {
     pub nodes: u64,
     pub capped: bool,
     /// Candidates and index building.
-    #[allow(dead_code, reason = "read by solve_rack (Task 9)")]
     pub cand_us: u64,
     /// The DFS itself.
-    #[allow(dead_code, reason = "read by solve_rack (Task 9)")]
     pub search_us: u64,
 }
 
